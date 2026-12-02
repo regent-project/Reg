@@ -2,7 +2,7 @@
 //! and their output) while the run goes on.
 
 use regent_sdk::hosts::live::{AttributeVerdict, LiveEvent, LiveUpdate, OutputStream};
-use regent_sdk::hosts::managed_host::InternalApiCallOutcome;
+use regent_sdk::hosts::managed_host::InternalOperationOutcome;
 use std::io::{IsTerminal, Write};
 use tokio::sync::mpsc::Receiver;
 
@@ -85,14 +85,14 @@ fn format_update(update: &LiveUpdate, style: Style) -> String {
             format!("    -> remediation: {remediation:?}")
         }
         LiveEvent::RemediationFinished { outcome, .. } => match outcome {
-            Some(InternalApiCallOutcome::Success(_)) => {
+            Some(InternalOperationOutcome::Success(_)) => {
                 format!("    {}", style.green("remediation succeeded"))
             }
-            Some(InternalApiCallOutcome::AllowedFailure(details)) => format!(
+            Some(InternalOperationOutcome::AllowedFailure(details)) => format!(
                 "    {}",
                 style.yellow(&format!("remediation failed (allowed): {details}"))
             ),
-            Some(InternalApiCallOutcome::Failure(details)) => {
+            Some(InternalOperationOutcome::Failure(details)) => {
                 format!(
                     "    {}",
                     style.red(&format!("remediation failed: {details}"))
@@ -110,7 +110,7 @@ fn format_update(update: &LiveUpdate, style: Style) -> String {
             Some(code) => format!("    {}", style.yellow(&format!("exit {code}"))),
             None => format!("    {}", style.red("command could not be run")),
         },
-        LiveEvent::Aborted => style.red("aborted"),
+        LiveEvent::Cancelled => style.red("cancelled"),
         LiveEvent::Dropped { updates } => style.yellow(&format!(
             "... {updates} live update(s) not shown (output too fast)"
         )),
@@ -127,7 +127,7 @@ mod tests {
         let update = LiveUpdate {
             run_id: "R1".to_string(),
             host_id: "web1".to_string(),
-            job: regent_sdk::Job::Reach,
+            mode: regent_sdk::Mode::Apply,
             seq: 1,
             at: chrono::Utc::now(),
             event,

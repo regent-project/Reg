@@ -4,7 +4,7 @@
 # (allowed to run sudo without a password). Paths are relative to the directory
 # where reg is started.
 
-DefaultConnectionMethod: !Ssh2
+DefaultConnection: !Ssh2
   AuthMethod: !Key
     Username: regent
     Key:
@@ -13,7 +13,7 @@ DefaultConnectionMethod: !Ssh2
   # Verify the servers' identity (without it, any host key is accepted)
   HostKey: !KnownHostsFile ./ssh/known_hosts
 
-# Variables available to every attribute of the expected state ({{ name }}),
+# Variables available to every attribute of the desired state ({{ name }}),
 # overridden per host by its HostVars
 GlobalVars:
   admin_user: ops

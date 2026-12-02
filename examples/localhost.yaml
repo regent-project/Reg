@@ -1,6 +1,6 @@
 # Inventory with the machine reg runs on, to try the examples without any server.
 # Start with `-m assess` (read-only): enforcing changes this machine. The examples
-# escalate with sudo (`Privilege: !WithSudo`), which must not ask for a password.
+# escalate with sudo (`Become: !Sudo`), which must not ask for a password.
 
 GlobalVars:
   admin_user: ops
@@ -11,7 +11,7 @@ GlobalVars:
 Hosts:
   - Id: localhost
     Endpoint: localhost
-    HostConnectionMethod: !Localhost
+    Connection: !Localhost
       UserKind: CurrentUser
     HostVars:
       hostname: localhost

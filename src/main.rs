@@ -1,7 +1,7 @@
 mod live;
 
 use clap::{CommandFactory, Parser, ValueEnum};
-use regent_sdk::ExpectedState;
+use regent_sdk::DesiredState;
 use regent_sdk::LiveSink;
 use regent_sdk::hosts::inventory::Inventory;
 use regent_sdk::logging::{JsonLayer, NonBlocking, NonBlockingGuard, non_blocking_stdout};
@@ -21,7 +21,7 @@ use tracing_subscriber::util::SubscriberInitExt;
 enum Mode {
     Validate,
     Assess,
-    Enforce,
+    Apply,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -39,11 +39,11 @@ struct Args {
     #[clap(short, long)]
     inventory: Option<String>,
 
-    /// Path to the expected state description file
+    /// Path to the desired state description file
     #[clap(short, long)]
     state: Option<String>,
 
-    /// Assess compliance, enforce it if needed, or validate the given files
+    /// Assess compliance, apply the desired state if needed, or validate the given files
     #[clap(short, long)]
     #[arg(long, default_value = "assess")]
     mode: Mode,
@@ -86,20 +86,20 @@ fn validate_inventory_file(inventory_path: &str) -> bool {
 
 fn validate_state_file(state_path: &str) -> bool {
     match fs::read_to_string(state_path) {
-        Ok(contents) => match ExpectedState::from_raw_yaml(&contents) {
-            Ok(_expected_state) => {
-                info!(state_path, "Expected state file is valid");
+        Ok(contents) => match DesiredState::from_raw_yaml(&contents) {
+            Ok(_desired_state) => {
+                info!(state_path, "Desired state file is valid");
                 true
             }
             Err(error_detail) => {
-                error!(state_path, "Invalid expected state file : {error_detail}");
+                error!(state_path, "Invalid desired state file : {error_detail}");
                 false
             }
         },
         Err(error_detail) => {
             error!(
                 state_path,
-                "Cannot read expected state file : {error_detail}"
+                "Cannot read desired state file : {error_detail}"
             );
             false
         }
@@ -185,13 +185,13 @@ async fn run(args: &Args) -> ExitCode {
                 ExitCode::FAILURE
             }
         }
-        Mode::Assess | Mode::Enforce => {
+        Mode::Assess | Mode::Apply => {
             let (inventory_path, state_path) = match (&args.inventory, &args.state) {
                 (Some(inventory), Some(state)) => (inventory, state),
                 _ => Args::command()
                     .error(
                         clap::error::ErrorKind::MissingRequiredArgument,
-                        "both --inventory and --state are required in assess and enforce modes",
+                        "both --inventory and --state are required in assess and apply modes",
                     )
                     .exit(),
             };
@@ -222,11 +222,11 @@ async fn run_compliance(
 ) -> ExitCode {
     // Read the inventory file
     let inventory_contents = fs::read_to_string(inventory_path).unwrap();
-    // Read the expected state description file
-    let expected_state_description = fs::read_to_string(state_path).unwrap();
+    // Read the desired state description file
+    let desired_state_description = fs::read_to_string(state_path).unwrap();
 
     let mut inventory = Inventory::from_raw_yaml(&inventory_contents).unwrap();
-    let expected_state = match ExpectedState::from_raw_yaml(&expected_state_description) {
+    let desired_state = match DesiredState::from_raw_yaml(&desired_state_description) {
         Ok(state) => state,
         Err(error_detail) => {
             error!("Wrong yaml content : {:?}", error_detail);
@@ -242,8 +242,8 @@ async fn run_compliance(
         .unwrap();
 
     // Open connections within this Inventory
-    let mut living_inventory = match inventory.init(Some(secrets_providers_pool)).await {
-        Ok(living_inventory) => living_inventory,
+    let mut connected_inventory = match inventory.init(Some(secrets_providers_pool)).await {
+        Ok(connected_inventory) => connected_inventory,
         Err(_details) => {
             return ExitCode::FAILURE;
         }
@@ -254,24 +254,28 @@ async fn run_compliance(
         Live::Off => None,
         Live::Printed => {
             let (sink, updates) = LiveSink::channel(LIVE_VIEW_CAPACITY);
-            living_inventory.enable_live(Some(sink));
+            connected_inventory.enable_live(Some(sink));
             Some(tokio::spawn(live::print(updates, live::Style::detect())))
         }
         Live::Logged => {
-            living_inventory.enable_live(None);
+            connected_inventory.enable_live(None);
             None
         }
     };
 
-    // Assess or enforce compliance based on mode
+    // Assess or apply based on mode
     let compliance_result = match mode {
-        Mode::Assess => living_inventory.assess_compliance(&expected_state).await,
-        Mode::Enforce => living_inventory.reach_compliance(&expected_state).await,
+        Mode::Assess => connected_inventory.assess_compliance(&desired_state).await,
+        Mode::Apply => {
+            connected_inventory
+                .apply_desired_state(&desired_state)
+                .await
+        }
         Mode::Validate => unreachable!("validate mode does not run compliance operations"),
     };
 
     // Release the hosts' senders so that the printer finishes before the summary
-    living_inventory.disable_live();
+    connected_inventory.disable_live();
     if let Some(printer) = printer {
         let _ = printer.await;
     }
@@ -280,20 +284,20 @@ async fn run_compliance(
         Ok(inventory_compliance) => {
             for (host_id, host_status) in inventory_compliance {
                 match host_status.state {
-                    HostStatus::AlreadyCompliant => {
+                    HostStatus::Compliant => {
                         info!(host_id, "Already compliant");
                     }
-                    HostStatus::NotCompliant => {
+                    HostStatus::NonCompliant => {
                         warn!(host_id, "Not compliant");
                     }
-                    HostStatus::ReachComplianceSuccess => {
-                        info!(host_id, "Compliance reached");
+                    HostStatus::Remediated => {
+                        info!(host_id, "Desired state applied");
                     }
-                    HostStatus::ReachComplianceFailed => {
-                        error!(host_id, "Failed to reach compliance");
+                    HostStatus::Failed => {
+                        error!(host_id, "Failed to apply the desired state");
                     }
-                    HostStatus::Aborted => {
-                        warn!(host_id, "Aborted");
+                    HostStatus::Cancelled => {
+                        warn!(host_id, "Cancelled");
                     }
                 }
             }

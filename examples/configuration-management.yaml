@@ -8,19 +8,19 @@
 Attributes:
   # --- Packages and services
   - Name: base tools are installed
-    Privilege: !WithSudo
+    Become: !Sudo
     Detail: !Apt
       Package: curl
       State: Present
 
   - Name: time synchronization is installed
-    Privilege: !WithSudo
+    Become: !Sudo
     Detail: !Apt
       Package: chrony
       State: Present
 
   - Name: time synchronization is running
-    Privilege: !WithSudo
+    Become: !Sudo
     Detail: !Service
       Name: chrony
       State: Started
@@ -28,13 +28,13 @@ Attributes:
 
   # --- Accounts
   - Name: admin group exists
-    Privilege: !WithSudo
+    Become: !Sudo
     Detail: !Group
       Name: admins
       State: !Present {}
 
   - Name: admin account exists
-    Privilege: !WithSudo
+    Become: !Sudo
     Detail: !User
       Name: "{{ admin_user }}"
       State: !Present
@@ -47,7 +47,7 @@ Attributes:
 
   # --- SSH hardening (read by sshd when it starts or reloads)
   - Name: root cannot log in over SSH
-    Privilege: !WithSudo
+    Become: !Sudo
     Detail: !LineInFile
       FilePath: /etc/ssh/sshd_config.d/50-baseline.conf
       State: !Present
@@ -55,7 +55,7 @@ Attributes:
       Line: !Raw "PermitRootLogin no"
 
   - Name: SSH password login is disabled
-    Privilege: !WithSudo
+    Become: !Sudo
     Detail: !LineInFile
       FilePath: /etc/ssh/sshd_config.d/50-baseline.conf
       State: !Present
@@ -65,7 +65,7 @@ Attributes:
   # --- Files rendered from templates (Tera). A template sees the variables of its
   # Context, whose values can come from the inventory's variables.
   - Name: welcome message
-    Privilege: !WithSudo
+    Become: !Sudo
     Detail: !Template
       Template: !InLine |
         {{ host }} ({{ env }}) - managed by regent, local changes will be reverted.
@@ -76,7 +76,7 @@ Attributes:
 
   # --- Scheduled jobs
   - Name: old temporary files are cleaned every day
-    Privilege: !WithSudo
+    Become: !Sudo
     Detail: !Cron
       Name: clean-tmp
       Schedule: !SpecialTime Daily

@@ -17,7 +17,7 @@ Inventories:
 - [`localhost.yaml`](localhost.yaml): the machine running reg, to try the examples
   without any server.
 
-The expected states use APT, so they target Debian and Ubuntu; on Fedora/RHEL, use
+The desired states use APT, so they target Debian and Ubuntu; on Fedora/RHEL, use
 `!YumDnf` instead of `!Apt` (same fields).
 
 ## Running them
@@ -30,14 +30,14 @@ reg -i examples/inventory.yaml -s examples/configuration-management.yaml -m vali
 reg -i examples/inventory.yaml -s examples/configuration-management.yaml -m assess
 
 # Make the hosts compliant
-reg -i examples/inventory.yaml -s examples/configuration-management.yaml -m enforce
+reg -i examples/inventory.yaml -s examples/configuration-management.yaml -m apply
 
 # The application's secret token comes from an environment variable
-APP_API_TOKEN=... reg -i examples/inventory.yaml -s examples/application-deployment.yaml -m enforce
+APP_API_TOKEN=... reg -i examples/inventory.yaml -s examples/application-deployment.yaml -m apply
 
 # Pending updates on every server, then apply them
 reg -i examples/inventory.yaml -s examples/patching.yaml -m assess
-reg -i examples/inventory.yaml -s examples/patching.yaml -m enforce
+reg -i examples/inventory.yaml -s examples/patching.yaml -m apply
 ```
 
 Before using `inventory.yaml`, set the hosts' addresses (`Endpoint`), the SSH user and
@@ -46,8 +46,8 @@ key, and collect the servers' host keys, e.g.
 
 ## Variables
 
-`{{ name }}` in an expected state is replaced by the host's variable `name` (its
-`HostVars`, else the inventory's `GlobalVars`), so one expected state serves hosts
+`{{ name }}` in a desired state is replaced by the host's variable `name` (its
+`HostVars`, else the inventory's `GlobalVars`), so one desired state serves hosts
 that differ: `srv3` runs another application version and is labelled `staging`.
 
 Some fields are checked when the file is read, before variables are known, so

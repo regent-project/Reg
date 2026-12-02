@@ -6,7 +6,7 @@
 
 ## Overview
 
-**RegRunner** is an all-in-one lightweight 🤖 automation and configuration tool written in 🦀 Rust and powered by [`regent-sdk`](https://github.com/regent-project/regent-sdk). Usage is as simple as possible. Write an inventory file and an expected state file using YAML, and run it using **reg**.
+**RegRunner** is an all-in-one lightweight 🤖 automation and configuration tool written in 🦀 Rust and powered by [`regent-sdk`](https://github.com/regent-project/regent-sdk). Usage is as simple as possible. Write an inventory file and a desired state file using YAML, and run it using **reg**.
 
 
 ## Installation
@@ -24,19 +24,19 @@ cargo install --path reg
 # Help
 reg -h
 # Assess compliance
-reg -i /path/to/inventory.yaml -s /path/to/expected_state_description.yaml -m assess 
-# Enforce compliance
-reg -i /path/to/inventory.yaml -s /path/to/expected_state_description.yaml -m enforce 
-# Validate the inventory and/or the expected state description (YAML syntax and deserialization) without doing anything else
+reg -i /path/to/inventory.yaml -s /path/to/desired_state_description.yaml -m assess 
+# Apply the desired state
+reg -i /path/to/inventory.yaml -s /path/to/desired_state_description.yaml -m apply 
+# Validate the inventory and/or the desired state description (YAML syntax and deserialization) without doing anything else
 reg -i /path/to/inventory.yaml -m validate
-reg -i /path/to/inventory.yaml -s /path/to/expected_state_description.yaml -m validate
-# Same as assess/enforce, without the live view
-reg -i /path/to/inventory.yaml -s /path/to/expected_state_description.yaml -m enforce --no-live
+reg -i /path/to/inventory.yaml -s /path/to/desired_state_description.yaml -m validate
+# Same as assess/apply, without the live view
+reg -i /path/to/inventory.yaml -s /path/to/desired_state_description.yaml -m apply --no-live
 # JSON logs (one flat JSON object per line, live view included) for a log database
-reg -i /path/to/inventory.yaml -s /path/to/expected_state_description.yaml -m enforce --log-format json
+reg -i /path/to/inventory.yaml -s /path/to/desired_state_description.yaml -m apply --log-format json
 ```
 
-See [`examples/`](examples/) for ready-to-adapt inventories and expected states:
+See [`examples/`](examples/) for ready-to-adapt inventories and desired states:
 configuration management (server baseline), application deployment and patching.
 
 ### Live view

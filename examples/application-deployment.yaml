@@ -7,25 +7,25 @@
 #
 # The token is read on the machine running reg, from the environment variable
 # APP_API_TOKEN (reg's default secret provider):
-#   APP_API_TOKEN=... reg -i inventory.yaml -s application-deployment.yaml -m enforce
+#   APP_API_TOKEN=... reg -i inventory.yaml -s application-deployment.yaml -m apply
 # It is shown as ******** in the live view and the logs.
 
 Attributes:
   - Name: container runtime is installed
-    Privilege: !WithSudo
+    Become: !Sudo
     Detail: !Apt
       Package: docker.io
       State: Present
 
   - Name: container runtime is running
-    Privilege: !WithSudo
+    Become: !Sudo
     Detail: !Service
       Name: docker
       State: Started
       Enabled: true
 
   - Name: web application is running
-    Privilege: !WithSudo
+    Become: !Sudo
     Timeout: 5m # first deployment: the image is downloaded
     Detail: !Docker
       Name: webapp

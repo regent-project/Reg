@@ -1910,7 +1910,7 @@ dependencies = [
 
 [[package]]
 name = "reg"
-version = "0.10.0"
+version = "0.11.0"
 dependencies = [
  "chrono",
  "clap",
@@ -1924,9 +1924,9 @@ dependencies = [
 
 [[package]]
 name = "regent-sdk"
-version = "0.24.1"
+version = "0.27.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "15112e3ceacb91e62687a0b59956cb82f54a5e9d471559a82dae4cc1bfeb0563"
+checksum = "2072559af44a3543e383e91931f87f5ebda78fe7d9630a7a280f9ab8cfb499b1"
 dependencies = [
  "bytes",
  "chrono",
