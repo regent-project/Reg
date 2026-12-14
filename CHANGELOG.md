@@ -37,6 +37,8 @@ Attributes:
 
 ### Other changes
 
-- Updated to regent-sdk v0.31.0 (from v0.27.0).
+- Updated to regent-sdk v0.31.1 (from v0.27.0).
+- Fix: a `LineInFile` `!Absent` removing a line from the middle of a file
+  no longer reports a failed remediation although the line was deleted.
 - *Partially assessed* hosts (an Ansible check that could not check every
   task) are logged as such.
