@@ -299,6 +299,12 @@ async fn run_compliance(
                     HostStatus::Cancelled => {
                         warn!(host_id, "Cancelled");
                     }
+                    HostStatus::PartiallyAssessed => {
+                        warn!(host_id, "Partially assessed (some tasks cannot be checked)");
+                    }
+                }
+                for action in host_status.failed_actions() {
+                    warn!(host_id, action = action.name, "Action failed");
                 }
             }
         }
