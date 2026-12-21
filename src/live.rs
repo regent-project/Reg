@@ -1,7 +1,6 @@
-//! Live view: prints what each host is doing (attributes, remediations, commands
-//! and their output) while the run goes on.
+//! Live view: prints what each host is doing (attributes, remediations,
+//! runbooks, commands and their output) while the run goes on.
 
-use regent_sdk::ActionOutcome;
 use regent_sdk::hosts::live::{AttributeVerdict, LiveEvent, LiveUpdate, OutputStream};
 use regent_sdk::hosts::managed_host::InternalOperationOutcome;
 use std::io::{IsTerminal, Write};
@@ -111,14 +110,48 @@ fn format_update(update: &LiveUpdate, style: Style) -> String {
             Some(code) => format!("    {}", style.yellow(&format!("exit {code}"))),
             None => format!("    {}", style.red("command could not be run")),
         },
-        LiveEvent::ActionStarted {
-            index,
-            name,
-            operation: _,
-        } => style.bold(&format!("==> action #{}: {name}", index + 1)),
-        LiveEvent::ActionFinished { index: _, outcome } => {
-            format!("    {}", action_outcome(outcome, style))
+        LiveEvent::AttributeRechecked { index: _, verdict } => match verdict {
+            AttributeVerdict::Compliant => format!("    {}", style.green("re-check: compliant")),
+            other => format!(
+                "    {}",
+                style.red(&format!("re-check: still not compliant ({other:?})"))
+            ),
+        },
+        LiveEvent::RemediationLimitReached { index: _, limit } => format!(
+            "    {}",
+            style.yellow(&format!(
+                "not remediated: {} failed remediations in a row since {} (limit {})",
+                limit.failures, limit.since, limit.limit
+            ))
+        ),
+        LiveEvent::RunbookStarted {
+            attribute: _,
+            runbook,
+            from,
+        } => format!("    -> runbook {runbook} (from {from:?})"),
+        LiveEvent::RunbookActionStarted { action, name } => {
+            style.bold(&format!("    ==> action #{}: {name}", action + 1))
         }
+        LiveEvent::RunbookActionFinished {
+            action: _,
+            exit_code,
+            continued,
+        } => match (exit_code, continued) {
+            (Some(0), _) => format!("    {}", style.dim("action exit 0")),
+            (_, true) => format!(
+                "    {}",
+                style.yellow(&format!("action failed ({exit_code:?}), continuing"))
+            ),
+            (Some(code), false) => format!("    {}", style.red(&format!("action exit {code}"))),
+            (None, false) => format!("    {}", style.red("action could not run")),
+        },
+        LiveEvent::RunbookFinished { exit_code: 0 } => {
+            format!("    {}", style.green("runbook succeeded"))
+        }
+        LiveEvent::RunbookFinished { exit_code } => format!(
+            "    {}",
+            style.red(&format!("runbook failed (exit {exit_code})"))
+        ),
         LiveEvent::Cancelled => style.red("cancelled"),
         LiveEvent::Dropped { updates } => style.yellow(&format!(
             "... {updates} live update(s) not shown (output too fast)"
@@ -126,39 +159,6 @@ fn format_update(update: &LiveUpdate, style: Style) -> String {
         other => format!("{other:?}"),
     };
     format!("{host} {text}")
-}
-
-fn action_outcome(outcome: &ActionOutcome, style: Style) -> String {
-    let triggers = |names: &[String]| {
-        if names.is_empty() {
-            String::new()
-        } else {
-            format!(" ({})", names.join(", "))
-        }
-    };
-    match outcome {
-        ActionOutcome::Ran {
-            triggered_by,
-            outcome,
-        } => match outcome {
-            InternalOperationOutcome::Success(_) => {
-                style.green(&format!("action ran{}", triggers(triggered_by)))
-            }
-            InternalOperationOutcome::AllowedFailure(details) => {
-                style.yellow(&format!("action failed (allowed): {details}"))
-            }
-            InternalOperationOutcome::Failure(details) => {
-                style.red(&format!("action failed: {details}"))
-            }
-        },
-        ActionOutcome::WouldRun { because } => style.yellow(&format!(
-            "action would run at an Apply{}",
-            triggers(because)
-        )),
-        ActionOutcome::NotTriggered => style.dim("action not triggered"),
-        ActionOutcome::NotReached => style.dim("action not reached"),
-        ActionOutcome::Cancelled => style.red("action cancelled"),
-    }
 }
 
 #[cfg(test)]

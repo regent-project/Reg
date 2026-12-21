@@ -30,6 +30,7 @@ reg -i /path/to/inventory.yaml -s /path/to/desired_state_description.yaml -m app
 # Validate the inventory and/or the desired state description (YAML syntax and deserialization) without doing anything else
 reg -i /path/to/inventory.yaml -m validate
 reg -i /path/to/inventory.yaml -s /path/to/desired_state_description.yaml -m validate
+reg -r /path/to/runbooks/ -m validate
 # Same as assess/apply, without the live view
 reg -i /path/to/inventory.yaml -s /path/to/desired_state_description.yaml -m apply --no-live
 # JSON logs (one flat JSON object per line, live view included) for a log database
@@ -38,6 +39,45 @@ reg -i /path/to/inventory.yaml -s /path/to/desired_state_description.yaml -m app
 
 See [`examples/`](examples/) for ready-to-adapt inventories and desired states:
 configuration management (server baseline), application deployment and patching.
+
+### Runbooks
+
+A desired state holds attributes only; what an attribute cannot fix by itself
+(restart a hung application, run a migration) is a **runbook**: a list of
+actions (commands, scripts, service actions, HTTP calls) whose success is their
+exit code. An attribute names one as its remediation, and the Apply checks the
+attribute again afterwards:
+
+```yaml
+# desired_state.yaml
+Attributes:
+  - Name: myapp answers
+    Become: !None
+    Detail: !HttpCheck { Url: http://localhost:8080/health }
+    Remediate: !Runbook { Name: restart-myapp }
+```
+
+```yaml
+# runbooks/restart-myapp.yaml
+Name: restart-myapp
+From: Host
+Actions:
+  - Become: !Sudo
+    Detail: !Service { Name: myapp, Do: Restart }
+```
+
+```bash
+# runbooks named by the desired state come from --runbooks
+reg -i inventory.yaml -s desired_state.yaml -r runbooks/ -m apply
+# run one runbook on its own on every host of the inventory, with its inputs
+reg -i inventory.yaml -r runbooks/ --runbook restart-myapp -m apply
+reg -i inventory.yaml -r runbooks/ --runbook rotate-logs --input keep=7 --input dir=/var/log/myapp -m apply
+```
+
+`--input` values are read as YAML (`7` is a number, `true` a boolean, `[a, b]`
+a list); a runbook's declared inputs are checked before it runs. Runbooks
+`From: Runner` run on the machine running reg. A runbook run exits with a
+failure status when the runbook failed on any host.
 
 ### Live view
 

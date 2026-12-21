@@ -1,32 +1,38 @@
-# Release v0.12.1
+# Release v0.13.0
 
 ## What's Changed
 
-Updated to regent-sdk v0.31.2 (from v0.31.1):
+### Checks, runbooks and remediation limits (regent-sdk 0.34.0)
 
-- `Apt` `SystemUpToDate`: its remediation names the packages it upgrades,
-  shown when an Apply runs it ("-> remediation: Upgrade 4 package(s): dpkg,
-  login, perl-base, passwd").
-- `Become: !Sudo` on hosts reached over SSH or SSHOQ **with a password**:
-  every privileged command failed (sudo was not given the password). It
-  works now; hosts reached with an SSH key still need passwordless sudo.
-- When sudo refuses to run a command, attributes report sudo's own message
-  instead of a missing command ("Service management commands (systemctl)
-  are not available").
-- `Apt` `SystemUpToDate` now checks for updates with the attribute's
-  `Become`: the assessment failed with "Permission denied" unless the login
-  user was root.
-- Attributes that read the host without `Become` while their remediation
-  wrote with it are fixed: `LineInFile` on a file only root can read (never
-  compliant, the line appended again at every Apply), `Cron` (the crontab
-  of the wrong user read: rewritten at every Apply), `AptRepo` / `DnfRepo`
-  with a repository file only root can read, `Ollama`, `Onnx`.
-- `AptRepo` writes `/etc/apt/sources.list.d/<Filename>.list` or
-  `.sources` as documented (it wrote a file named `Filename` in the login
-  user's home directory, never read by apt). Switching a repository's
-  format removes the other file; `Absent` removes both.
-  `CacheUpToDate: true` no longer keeps it non-compliant. A `Filename` with
-  the extension, or `Present` without `Format`, is now refused.
+Updated to regent-sdk v0.34.0 (from v0.31.2): desired states hold attributes
+only; an Apply re-checks what it remediates; new checks (`HttpCheck`,
+`TcpCheck`, `CommandCheck`, `ProbeCheck`), `Liveness`, `RestartOn` /
+`ReloadOn`, remediation limits (`RemediationLimit`, default 3), and on
+Windows `IisAppPool`, `IisSite`, `WindowsFeature`.
 
-After upgrading, hosts where an `AptRepo` attribute already ran keep a
-stray file `Filename` in the login user's home directory: remove it.
+**Breaking** (as regent-sdk's clean break): desired states with actions
+(`Action:`, `OnChange`, `Always`, `RunOnAssess`, …) or `Exec` are refused.
+Use a check whose remediation is a runbook, or `RestartOn` / `ReloadOn`:
+
+```yaml
+# before
+- Name: migrated
+  Detail: !Exec { Cmd: /opt/app/migrate, Creates: /opt/app/.migrated }
+# now
+- Name: migrated
+  Become: !None
+  Detail: !CommandCheck { Cmd: test -e /opt/app/.migrated }
+  Remediate: !Runbook { Name: migrate }   # runbooks/migrate.yaml runs /opt/app/migrate
+```
+
+- **`-r` / `--runbooks DIR`:** the runbooks (`*.yaml`, `*.yml`, script
+  files next to them) the desired state's attributes may name.
+- **`--runbook NAME` with `--input NAME=VALUE`:** runs one runbook on its own
+  on every host of the inventory (`-m apply`, no `--state`); values are read
+  as YAML (numbers, booleans, lists). reg exits with a failure status when
+  the runbook failed on a host.
+- **`-m validate` checks a `--runbooks` folder** too.
+- `From: Runner` runbooks run on the machine running reg.
+- Live view: re-checks, runbooks and their actions, remediation limits
+  reached. The summary names attributes left unremediated (limit reached,
+  runbook refused or failed).

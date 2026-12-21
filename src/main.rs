@@ -1,15 +1,22 @@
 mod live;
 
 use clap::{CommandFactory, Parser, ValueEnum};
-use regent_sdk::DesiredState;
 use regent_sdk::LiveSink;
-use regent_sdk::hosts::inventory::Inventory;
+use regent_sdk::hosts::inventory::{ConnectedInventory, Inventory};
+use regent_sdk::hosts::managed_host::{ManagedHost, ManagedHostBuilder};
 use regent_sdk::logging::{JsonLayer, NonBlocking, NonBlockingGuard, non_blocking_stdout};
+use regent_sdk::runbook::InputValue;
+use regent_sdk::secrets::SecretProvidersPool;
 use regent_sdk::secrets::{SecretProvider, SecretProvidersPoolBuilder};
 use regent_sdk::state::compliance::HostStatus;
+use regent_sdk::task::CancellationToken;
+use regent_sdk::{DesiredState, Runbook, RunbookCall};
+use std::collections::HashMap;
 use std::fs;
 use std::io::IsTerminal;
+use std::path::Path;
 use std::process::ExitCode;
+use tokio::task::JoinSet;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::Layer;
@@ -47,6 +54,21 @@ struct Args {
     #[clap(short, long)]
     #[arg(long, default_value = "assess")]
     mode: Mode,
+
+    /// Folder of runbooks (`*.yaml`, `*.yml`) the desired state's attributes may
+    /// name (`Remediate: !Runbook`), or to run with --runbook
+    #[arg(short, long)]
+    runbooks: Option<String>,
+
+    /// Run this runbook of --runbooks on its own on every host of the inventory
+    /// (with `-m apply`; no --state)
+    #[arg(long, requires = "runbooks", conflicts_with = "state")]
+    runbook: Option<String>,
+
+    /// An input of --runbook, NAME=VALUE (VALUE read as YAML: numbers, booleans
+    /// and lists keep their type); repeatable
+    #[arg(long = "input", value_name = "NAME=VALUE", requires = "runbook")]
+    inputs: Vec<String>,
 
     /// Do not show the live view (attributes, commands and their output, while they run)
     #[arg(long)]
@@ -159,11 +181,11 @@ async fn main() -> ExitCode {
 async fn run(args: &Args) -> ExitCode {
     match &args.mode {
         Mode::Validate => {
-            if args.inventory.is_none() && args.state.is_none() {
+            if args.inventory.is_none() && args.state.is_none() && args.runbooks.is_none() {
                 Args::command()
                     .error(
                         clap::error::ErrorKind::MissingRequiredArgument,
-                        "at least one of --inventory or --state is required in validate mode",
+                        "at least one of --inventory, --state or --runbooks is required in validate mode",
                     )
                     .exit();
             }
@@ -179,6 +201,15 @@ async fn run(args: &Args) -> ExitCode {
             {
                 all_valid = false;
             }
+            if let Some(dir) = &args.runbooks {
+                match load_runbooks(Path::new(dir)) {
+                    Ok(runbooks) => info!(dir, count = runbooks.len(), "Runbooks are valid"),
+                    Err(details) => {
+                        error!(dir, "Invalid runbook : {details}");
+                        all_valid = false;
+                    }
+                }
+            }
             if all_valid {
                 ExitCode::SUCCESS
             } else {
@@ -186,22 +217,147 @@ async fn run(args: &Args) -> ExitCode {
             }
         }
         Mode::Assess | Mode::Apply => {
-            let (inventory_path, state_path) = match (&args.inventory, &args.state) {
-                (Some(inventory), Some(state)) => (inventory, state),
+            let work = match (&args.inventory, &args.state, &args.runbook, &args.mode) {
+                (Some(_), None, Some(_), Mode::Assess) => Args::command()
+                    .error(
+                        clap::error::ErrorKind::ArgumentConflict,
+                        "a runbook run changes hosts: use -m apply",
+                    )
+                    .exit(),
+                (Some(_), None, Some(name), _) => match runbook_call(name, &args.inputs) {
+                    Ok(call) => Work::Runbook(call),
+                    Err(details) => Args::command()
+                        .error(clap::error::ErrorKind::InvalidValue, details)
+                        .exit(),
+                },
+                (Some(_), Some(state), None, _) => Work::State(state.clone()),
                 _ => Args::command()
                     .error(
                         clap::error::ErrorKind::MissingRequiredArgument,
-                        "both --inventory and --state are required in assess and apply modes",
+                        "--inventory and either --state or --runbook are required in assess and apply modes",
                     )
                     .exit(),
+            };
+            let inventory_path = args.inventory.as_deref().unwrap_or_default();
+            let runbooks = match &args.runbooks {
+                Some(dir) => match load_runbooks(Path::new(dir)) {
+                    Ok(runbooks) => runbooks,
+                    Err(details) => {
+                        error!(dir, "Invalid runbook : {details}");
+                        return ExitCode::FAILURE;
+                    }
+                },
+                None => Vec::new(),
             };
             let live = match (args.no_live, args.log_format) {
                 (true, _) => Live::Off,
                 (false, LogFormat::Text) => Live::Printed,
                 (false, LogFormat::Json) => Live::Logged,
             };
-            run_compliance(inventory_path, state_path, &args.mode, live).await
+            run_compliance(inventory_path, work, runbooks, &args.mode, live).await
         }
+    }
+}
+
+/// What an Assess or Apply runs.
+enum Work {
+    /// The desired state of this file.
+    State(String),
+    /// A runbook on its own.
+    Runbook(RunbookCall),
+}
+
+fn runbook_call(name: &str, inputs: &[String]) -> Result<RunbookCall, String> {
+    let mut call = RunbookCall::new(name);
+    for input in inputs {
+        let Some((key, value)) = input.split_once('=') else {
+            return Err(format!("--input {input}: expected NAME=VALUE"));
+        };
+        let value = yaml_serde::from_str::<InputValue>(value)
+            .ok()
+            .filter(|parsed| !matches!(parsed, InputValue::Secret(_)))
+            .unwrap_or_else(|| InputValue::Text(value.to_string()));
+        call = call.with_input(key, value);
+    }
+    Ok(call)
+}
+
+/// The runbooks of `dir` (`*.yaml`, `*.yml`, script files relative to each).
+fn load_runbooks(dir: &Path) -> Result<Vec<Runbook>, String> {
+    let entries = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let mut files: Vec<_> = entries
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|extension| extension == "yaml" || extension == "yml")
+        })
+        .collect();
+    files.sort();
+    let mut runbooks: Vec<Runbook> = Vec::new();
+    for file in files {
+        let runbook = Runbook::from_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        runbook
+            .check()
+            .map_err(|e| format!("{}: {e}", file.display()))?;
+        if runbooks.iter().any(|known| known.name == runbook.name) {
+            return Err(format!(
+                "{}: a runbook named {} is defined twice",
+                file.display(),
+                runbook.name
+            ));
+        }
+        runbooks.push(runbook);
+    }
+    Ok(runbooks)
+}
+
+/// The inventory's name and hosts, connected, each knowing `runbooks`.
+async fn connect(
+    inventory: &Inventory,
+    pool: SecretProvidersPool,
+    runbooks: &[Runbook],
+) -> Result<(String, HashMap<String, ManagedHost>), String> {
+    let form = yaml_serde::to_value(inventory).map_err(|e| e.to_string())?;
+    let name: String = form
+        .get("Name")
+        .and_then(|name| name.as_str())
+        .unwrap_or_default()
+        .to_string();
+    let builders: HashMap<String, ManagedHostBuilder> = match form.get("Hosts") {
+        Some(hosts) => yaml_serde::from_value(hosts.clone()).map_err(|e| e.to_string())?,
+        None => HashMap::new(),
+    };
+    let mut set = JoinSet::new();
+    for (host_id, builder) in builders {
+        let pool = pool.clone();
+        let runbooks = runbooks.to_vec();
+        set.spawn(async move {
+            let mut host = builder
+                .build(Some(pool))
+                .await
+                .map_err(|e| format!("{host_id}: {e}"))?;
+            host.connect()
+                .await
+                .map_err(|e| format!("{host_id}: {e}"))?;
+            host.set_runbooks(runbooks);
+            Ok::<(String, ManagedHost), String>((host_id, host))
+        });
+    }
+    let mut hosts = HashMap::new();
+    let mut failures = Vec::new();
+    for result in set.join_all().await {
+        match result {
+            Ok((host_id, host)) => {
+                hosts.insert(host_id, host);
+            }
+            Err(details) => failures.push(details),
+        }
+    }
+    if failures.is_empty() {
+        info!("Connected to {} host(s)", hosts.len());
+        Ok((name, hosts))
+    } else {
+        Err(failures.join(", "))
     }
 }
 
@@ -216,54 +372,115 @@ enum Live {
 
 async fn run_compliance(
     inventory_path: &str,
-    state_path: &str,
+    work: Work,
+    runbooks: Vec<Runbook>,
     mode: &Mode,
     live: Live,
 ) -> ExitCode {
-    // Read the inventory file
-    let inventory_contents = fs::read_to_string(inventory_path).unwrap();
-    // Read the desired state description file
-    let desired_state_description = fs::read_to_string(state_path).unwrap();
-
-    let mut inventory = Inventory::from_raw_yaml(&inventory_contents).unwrap();
-    let desired_state = match DesiredState::from_raw_yaml(&desired_state_description) {
-        Ok(state) => state,
+    let inventory_contents = match fs::read_to_string(inventory_path) {
+        Ok(contents) => contents,
         Err(error_detail) => {
-            error!("Wrong yaml content : {:?}", error_detail);
+            error!(
+                inventory_path,
+                "Cannot read inventory file : {error_detail}"
+            );
+            return ExitCode::FAILURE;
+        }
+    };
+    let inventory = match Inventory::from_raw_yaml(&inventory_contents) {
+        Ok(inventory) => inventory,
+        Err(error_detail) => {
+            error!(inventory_path, "Invalid inventory file : {error_detail}");
             return ExitCode::FAILURE;
         }
     };
 
-    // Build a SecretProvidersPool
     let secrets_providers_pool = SecretProvidersPoolBuilder::new()
         .with_default_provider(&SecretProvider::env_var("env_var"))
         .add_provider(&SecretProvider::files("file"))
         .build()
         .unwrap();
 
-    // Open connections within this Inventory
-    let mut connected_inventory = match inventory.init(Some(secrets_providers_pool)).await {
-        Ok(connected_inventory) => connected_inventory,
-        Err(_details) => {
+    let (name, mut hosts) = match connect(&inventory, secrets_providers_pool, &runbooks).await {
+        Ok(connected) => connected,
+        Err(details) => {
+            error!("Failed to connect : {details}");
             return ExitCode::FAILURE;
         }
     };
 
     // Live view: what each host does while the run goes on
-    let printer = match live {
-        Live::Off => None,
+    let (sink, printer) = match live {
+        Live::Off => (None, None),
         Live::Printed => {
             let (sink, updates) = LiveSink::channel(LIVE_VIEW_CAPACITY);
-            connected_inventory.enable_live(Some(sink));
-            Some(tokio::spawn(live::print(updates, live::Style::detect())))
+            let printer = tokio::spawn(live::print(updates, live::Style::detect()));
+            (Some(Some(sink)), Some(printer))
         }
-        Live::Logged => {
-            connected_inventory.enable_live(None);
-            None
+        Live::Logged => (Some(None), None),
+    };
+
+    let desired_state_path = match work {
+        Work::State(path) => path,
+        Work::Runbook(call) => {
+            for host in hosts.values_mut() {
+                if let Some(sink) = &sink {
+                    host.enable_live(sink.clone());
+                }
+            }
+            drop(sink);
+            let mut runs = JoinSet::new();
+            for (host_id, mut host) in hosts {
+                let call = call.clone();
+                runs.spawn(async move {
+                    let report = host.run_runbook(&call, &CancellationToken::new()).await;
+                    host.disable_live();
+                    (host_id, report)
+                });
+            }
+            let reports = runs.join_all().await;
+            if let Some(printer) = printer {
+                let _ = printer.await;
+            }
+            let mut all_succeeded = true;
+            for (host_id, report) in reports {
+                match report {
+                    Ok(report) if report.succeeded() => {
+                        info!(host_id, runbook = report.summary(), "Runbook succeeded")
+                    }
+                    Ok(report) => {
+                        all_succeeded = false;
+                        error!(host_id, runbook = report.summary(), "Runbook failed")
+                    }
+                    Err(details) => {
+                        all_succeeded = false;
+                        error!(host_id, "Runbook not run : {details}")
+                    }
+                }
+            }
+            return if all_succeeded {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::FAILURE
+            };
         }
     };
 
-    // Assess or apply based on mode
+    let desired_state = match fs::read_to_string(&desired_state_path)
+        .map_err(|e| e.to_string())
+        .and_then(|text| DesiredState::from_raw_yaml(&text).map_err(|e| format!("{e:?}")))
+    {
+        Ok(state) => state,
+        Err(error_detail) => {
+            error!("Wrong yaml content : {error_detail}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let mut connected_inventory = ConnectedInventory::from(name, hosts);
+    if let Some(sink) = sink {
+        connected_inventory.enable_live(sink);
+    }
+
     let compliance_result = match mode {
         Mode::Assess => connected_inventory.assess_compliance(&desired_state).await,
         Mode::Apply => {
@@ -303,8 +520,31 @@ async fn run_compliance(
                         warn!(host_id, "Partially assessed (some tasks cannot be checked)");
                     }
                 }
-                for action in host_status.failed_actions() {
-                    warn!(host_id, action = action.name, "Action failed");
+                for attribute in host_status.attributes() {
+                    if let Some(limit) = &attribute.remediation_limit_reached {
+                        warn!(
+                            host_id,
+                            attribute = attribute.name,
+                            failures = limit.failures,
+                            "Not remediated: remediation limit reached"
+                        );
+                    }
+                    if let Some(reason) = &attribute.refused {
+                        warn!(
+                            host_id,
+                            attribute = attribute.name,
+                            reason,
+                            "Not remediated"
+                        );
+                    }
+                    if let Some(runbook) = attribute.runbook.as_ref().filter(|r| !r.succeeded()) {
+                        warn!(
+                            host_id,
+                            attribute = attribute.name,
+                            runbook = runbook.summary(),
+                            "Runbook failed"
+                        );
+                    }
                 }
             }
         }
