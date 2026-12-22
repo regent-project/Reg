@@ -2,21 +2,17 @@ mod live;
 
 use clap::{CommandFactory, Parser, ValueEnum};
 use regent_sdk::LiveSink;
-use regent_sdk::hosts::inventory::{ConnectedInventory, Inventory};
-use regent_sdk::hosts::managed_host::{ManagedHost, ManagedHostBuilder};
+use regent_sdk::hosts::inventory::Inventory;
 use regent_sdk::logging::{JsonLayer, NonBlocking, NonBlockingGuard, non_blocking_stdout};
 use regent_sdk::runbook::InputValue;
-use regent_sdk::secrets::SecretProvidersPool;
 use regent_sdk::secrets::{SecretProvider, SecretProvidersPoolBuilder};
 use regent_sdk::state::compliance::HostStatus;
 use regent_sdk::task::CancellationToken;
 use regent_sdk::{DesiredState, Runbook, RunbookCall};
-use std::collections::HashMap;
 use std::fs;
 use std::io::IsTerminal;
 use std::path::Path;
 use std::process::ExitCode;
-use tokio::task::JoinSet;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 use tracing_subscriber::Layer;
@@ -311,56 +307,6 @@ fn load_runbooks(dir: &Path) -> Result<Vec<Runbook>, String> {
     Ok(runbooks)
 }
 
-/// The inventory's name and hosts, connected, each knowing `runbooks`.
-async fn connect(
-    inventory: &Inventory,
-    pool: SecretProvidersPool,
-    runbooks: &[Runbook],
-) -> Result<(String, HashMap<String, ManagedHost>), String> {
-    let form = yaml_serde::to_value(inventory).map_err(|e| e.to_string())?;
-    let name: String = form
-        .get("Name")
-        .and_then(|name| name.as_str())
-        .unwrap_or_default()
-        .to_string();
-    let builders: HashMap<String, ManagedHostBuilder> = match form.get("Hosts") {
-        Some(hosts) => yaml_serde::from_value(hosts.clone()).map_err(|e| e.to_string())?,
-        None => HashMap::new(),
-    };
-    let mut set = JoinSet::new();
-    for (host_id, builder) in builders {
-        let pool = pool.clone();
-        let runbooks = runbooks.to_vec();
-        set.spawn(async move {
-            let mut host = builder
-                .build(Some(pool))
-                .await
-                .map_err(|e| format!("{host_id}: {e}"))?;
-            host.connect()
-                .await
-                .map_err(|e| format!("{host_id}: {e}"))?;
-            host.set_runbooks(runbooks);
-            Ok::<(String, ManagedHost), String>((host_id, host))
-        });
-    }
-    let mut hosts = HashMap::new();
-    let mut failures = Vec::new();
-    for result in set.join_all().await {
-        match result {
-            Ok((host_id, host)) => {
-                hosts.insert(host_id, host);
-            }
-            Err(details) => failures.push(details),
-        }
-    }
-    if failures.is_empty() {
-        info!("Connected to {} host(s)", hosts.len());
-        Ok((name, hosts))
-    } else {
-        Err(failures.join(", "))
-    }
-}
-
 /// Where the live view goes.
 enum Live {
     Off,
@@ -387,7 +333,7 @@ async fn run_compliance(
             return ExitCode::FAILURE;
         }
     };
-    let inventory = match Inventory::from_raw_yaml(&inventory_contents) {
+    let mut inventory = match Inventory::from_raw_yaml(&inventory_contents) {
         Ok(inventory) => inventory,
         Err(error_detail) => {
             error!(inventory_path, "Invalid inventory file : {error_detail}");
@@ -401,13 +347,14 @@ async fn run_compliance(
         .build()
         .unwrap();
 
-    let (name, mut hosts) = match connect(&inventory, secrets_providers_pool, &runbooks).await {
+    let mut connected_inventory = match inventory.init(Some(secrets_providers_pool)).await {
         Ok(connected) => connected,
         Err(details) => {
             error!("Failed to connect : {details}");
             return ExitCode::FAILURE;
         }
     };
+    connected_inventory.set_runbooks(runbooks);
 
     // Live view: what each host does while the run goes on
     let (sink, printer) = match live {
@@ -423,22 +370,13 @@ async fn run_compliance(
     let desired_state_path = match work {
         Work::State(path) => path,
         Work::Runbook(call) => {
-            for host in hosts.values_mut() {
-                if let Some(sink) = &sink {
-                    host.enable_live(sink.clone());
-                }
+            if let Some(sink) = sink {
+                connected_inventory.enable_live(sink);
             }
-            drop(sink);
-            let mut runs = JoinSet::new();
-            for (host_id, mut host) in hosts {
-                let call = call.clone();
-                runs.spawn(async move {
-                    let report = host.run_runbook(&call, &CancellationToken::new()).await;
-                    host.disable_live();
-                    (host_id, report)
-                });
-            }
-            let reports = runs.join_all().await;
+            let reports = connected_inventory
+                .run_runbook(&call, &CancellationToken::new())
+                .await;
+            connected_inventory.disable_live();
             if let Some(printer) = printer {
                 let _ = printer.await;
             }
@@ -476,7 +414,6 @@ async fn run_compliance(
             return ExitCode::FAILURE;
         }
     };
-    let mut connected_inventory = ConnectedInventory::from(name, hosts);
     if let Some(sink) = sink {
         connected_inventory.enable_live(sink);
     }
