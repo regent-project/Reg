@@ -11,7 +11,7 @@ use regent_sdk::task::CancellationToken;
 use regent_sdk::{DesiredState, Runbook, RunbookCall};
 use std::fs;
 use std::io::IsTerminal;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
@@ -55,6 +55,11 @@ struct Args {
     /// name (`Remediate: !Runbook`), or to run with --runbook
     #[arg(short, long)]
     runbooks: Option<String>,
+
+    /// Folder the scripts and files named by --runbooks are relative to, e.g.
+    /// the root of your repository (default: each runbook's own folder)
+    #[arg(long, value_name = "DIR", requires = "runbooks")]
+    scripts: Option<PathBuf>,
 
     /// Run this runbook of --runbooks on its own on every host of the inventory
     /// (with `-m apply`; no --state)
@@ -198,7 +203,7 @@ async fn run(args: &Args) -> ExitCode {
                 all_valid = false;
             }
             if let Some(dir) = &args.runbooks {
-                match load_runbooks(Path::new(dir)) {
+                match load_runbooks(Path::new(dir), args.scripts.as_deref()) {
                     Ok(runbooks) => info!(dir, count = runbooks.len(), "Runbooks are valid"),
                     Err(details) => {
                         error!(dir, "Invalid runbook : {details}");
@@ -236,7 +241,7 @@ async fn run(args: &Args) -> ExitCode {
             };
             let inventory_path = args.inventory.as_deref().unwrap_or_default();
             let runbooks = match &args.runbooks {
-                Some(dir) => match load_runbooks(Path::new(dir)) {
+                Some(dir) => match load_runbooks(Path::new(dir), args.scripts.as_deref()) {
                     Ok(runbooks) => runbooks,
                     Err(details) => {
                         error!(dir, "Invalid runbook : {details}");
@@ -278,8 +283,9 @@ fn runbook_call(name: &str, inputs: &[String]) -> Result<RunbookCall, String> {
     Ok(call)
 }
 
-/// The runbooks of `dir` (`*.yaml`, `*.yml`, script files relative to each).
-fn load_runbooks(dir: &Path) -> Result<Vec<Runbook>, String> {
+/// The runbooks of `dir` (`*.yaml`, `*.yml`, script files relative to `scripts`,
+/// or to each runbook without it).
+fn load_runbooks(dir: &Path, scripts: Option<&Path>) -> Result<Vec<Runbook>, String> {
     let entries = fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     let mut files: Vec<_> = entries
         .filter_map(|entry| entry.ok().map(|entry| entry.path()))
@@ -291,7 +297,8 @@ fn load_runbooks(dir: &Path) -> Result<Vec<Runbook>, String> {
     files.sort();
     let mut runbooks: Vec<Runbook> = Vec::new();
     for file in files {
-        let runbook = Runbook::from_file(&file).map_err(|e| format!("{}: {e}", file.display()))?;
+        let runbook =
+            read_runbook(&file, scripts).map_err(|e| format!("{}: {e}", file.display()))?;
         runbook
             .check()
             .map_err(|e| format!("{}: {e}", file.display()))?;
@@ -305,6 +312,16 @@ fn load_runbooks(dir: &Path) -> Result<Vec<Runbook>, String> {
         runbooks.push(runbook);
     }
     Ok(runbooks)
+}
+
+fn read_runbook(file: &Path, scripts: Option<&Path>) -> Result<Runbook, String> {
+    let Some(scripts) = scripts else {
+        return Runbook::from_file(file).map_err(|e| e.to_string());
+    };
+    let raw = fs::read_to_string(file).map_err(|e| e.to_string())?;
+    let mut runbook = Runbook::from_yaml(&raw).map_err(|e| e.to_string())?;
+    runbook.load_files(scripts).map_err(|e| e.to_string())?;
+    Ok(runbook)
 }
 
 /// Where the live view goes.

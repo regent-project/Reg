@@ -97,10 +97,15 @@ Actions:
       StopOnError: false              # the script's own exit code decides
 ```
 
-Paths are relative to the runbook's file and cannot leave its folder (no
-`..`), so keep scripts below the folder given to
-`--runbooks`, or put the runbooks in the folder of your scripts (it must hold no
-other `*.yaml` file). Symbolic links are refused, and an `Include` matching
+Paths are relative to the runbook's folder and cannot leave it (no `..`).
+When the scripts live elsewhere, give the folder they are relative to with
+`--scripts`, e.g. the root of your repository for `Entrypoint: tools/purge.sh`:
+
+```bash
+reg -i inventory.yaml -r runbooks/ --scripts . --runbook purge-logs -m apply
+```
+
+Symbolic links are refused, and an `Include` matching
 nothing is an error. The host needs the interpreter: nothing is installed.
 
 ### Live view
