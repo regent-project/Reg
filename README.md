@@ -79,6 +79,30 @@ a list); a runbook's declared inputs are checked before it runs. Runbooks
 `From: Runner` run on the machine running reg. A runbook run exits with a
 failure status when the runbook failed on any host.
 
+An existing script runs unchanged, with the files it needs:
+
+```yaml
+# runbooks/purge-logs.yaml
+Name: purge-logs
+Description: Delete old application logs
+RunbookUrl: https://wiki.example.com/purge-logs   # for people: never run
+From: Host
+Actions:
+  - Detail: !Script
+      Interpreter: Bash               # Sh, Python, Pwsh, !Other { Program: perl }...
+      Entrypoint: purge.sh
+      Include: ['lib/**', 'config/*.txt']
+      Exclude: ['*_test.sh']
+      Args: ['--days', '7']
+      StopOnError: false              # the script's own exit code decides
+```
+
+Paths are relative to the runbook's file and cannot leave its folder (no
+`..`), so keep scripts below the folder given to
+`--runbooks`, or put the runbooks in the folder of your scripts (it must hold no
+other `*.yaml` file). Symbolic links are refused, and an `Include` matching
+nothing is an error. The host needs the interpreter: nothing is installed.
+
 ### Live view
 
 While assessing or enforcing, **reg** shows what each host is doing as it happens: the
