@@ -1,12 +1,15 @@
-# Release v0.16.0
+# Release v0.16.1
 
 ## What's Changed
 
-### Runbooks use scripts from any folder
+### Package checks (regent-sdk 0.37.1)
 
-- New option `--scripts <DIR>`: the folder that `Entrypoint`, `Include` and
-  `Exclude` are relative to, for every runbook. With `--scripts .` from the
-  root of a repository, `runbooks/purge-logs.yaml` can run `tools/purge.sh`
-  where it is.
-- Without it, nothing changes: paths are relative to each runbook's own
-  folder.
+The next Assess may report hosts that were wrongly compliant.
+
+- **Fedora 41 and later:** a missing package no longer passes as installed.
+- **Debian, Ubuntu:** nor does a package removed but not purged.
+- **`Alloy` and `FluentBit`** can be compliant on Debian 12 and later without
+  `/etc/apt/sources.list`; `FluentBit` installs `gnupg` and `NodeExporter`
+  installs `tar` when missing.
+- Package installs get 10 minutes by default (was 1), full upgrades 30
+  (was 5).
