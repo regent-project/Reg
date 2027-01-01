@@ -1,15 +1,29 @@
-# Release v0.16.1
+# Release v0.17.0
 
 ## What's Changed
 
-### Package checks (regent-sdk 0.37.1)
+### Faster, above all on distant hosts (regent-sdk 0.38.0)
 
-The next Assess may report hosts that were wrongly compliant.
+The read-only commands of most attributes are sent to a host together. Same
+verdicts, same live view. Time to assess a compliant host with 53 attributes:
 
-- **Fedora 41 and later:** a missing package no longer passes as installed.
-- **Debian, Ubuntu:** nor does a package removed but not purged.
-- **`Alloy` and `FluentBit`** can be compliant on Debian 12 and later without
-  `/etc/apt/sources.list`; `FluentBit` installs `gnupg` and `NodeExporter`
-  installs `tar` when missing.
-- Package installs get 10 minutes by default (was 1), full upgrades 30
-  (was 5).
+| Network round trip | Before | Now |
+|---|---|---|
+| 1 ms | 2.3 s | 0.7 s |
+| 10 ms | 4.6 s | 0.9 s |
+| 50 ms | 15.7 s | 2.0 s |
+
+On by default. `AnswerPool: null` on a host of the inventory turns it off.
+
+### Security
+
+- **SSH with a `sudo` password:** the password was in the command line, which
+  every user of the host can read. It is now sent on the command's standard
+  input. Hosts reached over SSHOQ still get it the former way.
+
+### Fixed
+
+- **`Service` with `Enabled: false`** disabled the service, then enabled it
+  again.
+- `LineInFile` gets 5 seconds by default (was 1): on a slow network, it failed
+  the whole Assess.
